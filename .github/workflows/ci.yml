@@ -42,7 +42,11 @@ jobs:
           cache: npm
       - run: npm ci
       - name: ffmpeg para os testes de extração
-        run: ffmpeg -version 2>/dev/null | head -1 || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg; }
+        # `command -v` e não `ffmpeg -version | head`: o status de um pipe é o do `head`
+        # (sempre 0), então a instalação nunca rodava.
+        run: |
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg; }
+          ffmpeg -version | head -1
       - name: Testes com cobertura mínima de 80%
         run: npm test
       - name: Resumo da cobertura

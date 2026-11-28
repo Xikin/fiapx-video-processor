@@ -28,10 +28,9 @@ async function iniciar() {
   await once(saude, 'listening');
 
   await rabbit.conectar();
-  logger.info(
-    { evento: 'worker_iniciado', concorrencia: env.WORKER_CONCORRENCIA },
-    'worker aguardando vídeos',
-  );
+  // Sem valores do `env` no log: o CodeQL trata o objeto inteiro como sensível
+  // (ele também carrega a senha do RabbitMQ na URL).
+  logger.info({ evento: 'worker_iniciado' }, 'worker aguardando vídeos');
 
   let encerrando = false;
   const encerrar = async (sinal: string) => {
