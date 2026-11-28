@@ -4,7 +4,7 @@ FROM mwader/static-ffmpeg:7.1@sha256:a8090df5f5608daef387e1b2e93b98aaacb4d92153a
 
 # Node fixado por digest, como o ffmpeg: o mesmo build gera a mesma imagem, e a troca
 # de versão chega por PR do Dependabot (que atualiza tag e digest juntos), não às cegas.
-FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS deps
+FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS deps
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
@@ -14,7 +14,7 @@ COPY tsconfig*.json ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
-FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS runner
+FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runner
 WORKDIR /app
 ENV NODE_ENV=production HOME=/tmp FFMPEG_PATH=/usr/local/bin/ffmpeg PASTA_TEMPORARIA=/tmp
 # UID/GID fixos: o Kubernetes (runAsNonRoot) só confirma que não é root com um usuário numérico.
