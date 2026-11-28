@@ -1,0 +1,23 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LerVideosEnviados",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject"],
+      "Resource": "arn:aws:s3:::NOME_DO_BUCKET/videos/*"
+    },
+    {
+      "Sid": "GravarEConsultarZips",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"],
+      "Resource": "arn:aws:s3:::NOME_DO_BUCKET/zips/*"
+    },
+    {
+      "Sid": "SaberQueUmObjetoNaoExiste",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket"],
+      "Resource": "arn:aws:s3:::NOME_DO_BUCKET"
+    }
+  ]
+}

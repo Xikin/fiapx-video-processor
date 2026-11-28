@@ -30,6 +30,10 @@ services:
     build: .
     read_only: true
     tmpfs: ['/tmp:size=2g']
+    # Mesmo endurecimento esperado no Kubernetes (securityContext): sem capabilities
+    # do Linux e sem ganhar privilégio via setuid. O worker não precisa de nenhum.
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
     depends_on:
       rabbitmq: { condition: service_healthy }
       localstack: { condition: service_healthy }
@@ -41,4 +45,9 @@ services:
       S3_BUCKET: fiapx-videos
       S3_ENDPOINT: http://localstack:4566
       S3_FORCE_PATH_STYLE: 'true'
+      # Local usa amqp:// e http:// (LocalStack); em produção o worker exige TLS.
+      PERMITIR_CONEXAO_SEM_TLS: 'true'
+      # A imagem roda com NODE_ENV=production, que exige amqps:// e https://.
+      # Aqui o RabbitMQ e o LocalStack são locais e sem TLS: liberação só deste ambiente.
+      PERMITIR_CONEXAO_SEM_TLS: 'true'
     ports: ['127.0.0.1:3001:3001']

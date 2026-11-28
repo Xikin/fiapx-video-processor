@@ -5,7 +5,15 @@ import { VideoInvalidoError } from '../../src/domain/erros';
 import { FfmpegExtrator } from '../../src/infrastructure/frames/ffmpeg-extrator';
 import { FFMPEG, gerarVideo, pastaDeTeste } from '../support/videos';
 
-const opcoes = { binario: FFMPEG, fps: 1, maximoDeFrames: 100, tempoLimiteMs: 30_000 };
+const opcoes = {
+  binario: FFMPEG,
+  fps: 1,
+  maximoDeFrames: 100,
+  tempoLimiteMs: 30_000,
+  maximoDePixels: 3840 * 2160,
+};
+/** Resolução dos vídeos de `gerarVideo` (160x120). */
+const PIXELS_DA_AMOSTRA = 160 * 120;
 let pasta: string;
 let video: string;
 
@@ -55,6 +63,21 @@ describe('FfmpegExtrator (ffmpeg real)', () => {
     await expect(
       new FfmpegExtrator(opcoes).extrair(playlist, path.join(pasta, 'hls')),
     ).rejects.toBeInstanceOf(VideoInvalidoError);
+  });
+
+  it('resolução exatamente no limite ainda é aceita', async () => {
+    const extrator = new FfmpegExtrator({ ...opcoes, maximoDePixels: PIXELS_DA_AMOSTRA });
+    expect(await extrator.extrair(video, path.join(pasta, 'no-limite'))).toBe(3);
+  });
+
+  it('resolução acima do limite falha o vídeo com motivo próprio, sem gerar frames', async () => {
+    const saida = path.join(pasta, 'grande-demais');
+    const extrator = new FfmpegExtrator({ ...opcoes, maximoDePixels: PIXELS_DA_AMOSTRA - 1 });
+
+    const erro = await extrator.extrair(video, saida).catch((e: unknown) => e);
+    expect(erro).toBeInstanceOf(VideoInvalidoError);
+    expect((erro as VideoInvalidoError).motivoParaUsuario).toMatch(/resolução/);
+    expect(await readdir(saida)).toEqual([]);
   });
 
   it('passou do tempo limite: mata o ffmpeg e falha o vídeo', async () => {

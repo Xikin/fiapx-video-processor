@@ -78,19 +78,58 @@ export function lerVideoEnviado(bruto: unknown): VideoEnviado {
   // A chave vem da API, mas o worker só lê o que é de vídeo: nunca outro prefixo do bucket.
   if (!chaveDeVideoValida(mensagem.dados.chaveVideo))
     throw new MensagemInvalidaError('mensagem fora do contrato: dados.chaveVideo fora de videos/');
+  // Sem esta checagem, uma mensagem com o `videoId` de um usuário e a `chaveVideo` de
+  // outro faria o worker processar o vídeo alheio e gravar os frames em `zips/<videoId>/`,
+  // de onde o dono do `videoId` baixaria tudo. A mensagem vai para a DLQ sem publicar
+  // `video.falhou`: avisar a falha para um `videoId` que veio de uma mensagem forjada
+  // deixaria quem a forjou marcar vídeos de outras pessoas como falhos.
+  if (!chavePertenceAoVideo(mensagem.dados.chaveVideo, mensagem.dados.usuarioId, mensagem.videoId))
+    throw new MensagemInvalidaError(
+      'mensagem fora do contrato: dados.chaveVideo não pertence a dados.usuarioId/videoId',
+    );
   return mensagem;
+}
+
+/**
+ * Confere se a chave segue `videos/<usuarioId>/<videoId>/...` com os mesmos
+ * valores da mensagem. Comparação exata (sem normalizar maiúsculas nem
+ * espaços): qualquer diferença já indica uma mensagem que a API não geraria.
+ * Supõe que `chaveDeVideoValida` já passou, então `split` dá pelo menos 2 segmentos.
+ */
+export function chavePertenceAoVideo(chave: string, usuarioId: string, videoId: string): boolean {
+  const [usuarioDaChave, videoDaChave] = chave.slice('videos/'.length).split('/');
+  return usuarioDaChave === usuarioId && videoDaChave === videoId;
 }
 
 /** Mesmos caracteres que a API aceita no `sub` do token (o id do usuário vira pasta). */
 const SEGMENTO_SEGURO = /^[A-Za-z0-9._:-]+$/;
 
-/** `videos/<usuario>/<videoId>/<arquivo>`, sem `.`/`..` nem caracteres estranhos. */
+/**
+ * Nome do arquivo enviado pelo usuário (último segmento): aceita espaços,
+ * acentos e parênteses ("Minhas Férias (1).mp4"), mas não `/` nem caracteres de
+ * controle. É seguro ser permissivo aqui: o nome só compõe a chave do S3; no
+ * disco o vídeo é salvo como `video` e o nome nunca chega ao ffmpeg (ADR 0008).
+ */
+const NOME_DE_ARQUIVO = /^[^/\p{Cc}]+$/u;
+
+/** Limite do S3 para chaves, medido em bytes UTF-8 (um "é" ocupa 2). */
+const TAMANHO_MAXIMO_DA_CHAVE_BYTES = 1024;
+
+const segmentoEspecial = (s: string) => s === '.' || s === '..';
+
+/** `videos/<usuario>/<videoId>/<arquivo>`, sem `.`/`..` nem caracteres estranhos nas pastas. */
 export function chaveDeVideoValida(chave: string): boolean {
-  if (chave.length > 1024 || !chave.startsWith('videos/')) return false;
+  if (!chave.startsWith('videos/')) return false;
+  if (new TextEncoder().encode(chave).length > TAMANHO_MAXIMO_DA_CHAVE_BYTES) return false;
   const segmentos = chave.slice('videos/'.length).split('/');
+  if (segmentos.length < 2) return false;
+  const pastas = segmentos.slice(0, -1);
+  const arquivo = segmentos.at(-1) ?? '';
   return (
-    segmentos.length >= 2 &&
-    segmentos.every((s) => SEGMENTO_SEGURO.test(s) && s !== '.' && s !== '..')
+    pastas.every((s) => SEGMENTO_SEGURO.test(s) && !segmentoEspecial(s)) &&
+    NOME_DE_ARQUIVO.test(arquivo) &&
+    arquivo.trim() !== '' && // só espaços não é nome
+    !segmentoEspecial(arquivo)
   );
 }
 

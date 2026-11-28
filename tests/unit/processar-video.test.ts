@@ -4,7 +4,7 @@ import {
   ProcessarVideoUseCase,
   type ContextoDeEntrega,
 } from '../../src/application/processar-video.use-case';
-import { VideoInvalidoError } from '../../src/domain/erros';
+import { PrazoEsgotadoError, VideoInvalidoError } from '../../src/domain/erros';
 import {
   MensagemInvalidaError,
   TIPOS,
@@ -25,11 +25,25 @@ import {
 } from '../support/fakes';
 import { VIDEO_ID, videoEnviado } from '../support/mensagens';
 
-const PRIMEIRA: ContextoDeEntrega = { tentativa: 0, ultimaTentativa: false };
-const ULTIMA: ContextoDeEntrega = { tentativa: 2, ultimaTentativa: true };
+const PRIMEIRA: ContextoDeEntrega = {
+  tentativa: 0,
+  ultimaTentativa: false,
+  tentativasEsgotadas: false,
+};
+const ULTIMA: ContextoDeEntrega = {
+  tentativa: 2,
+  ultimaTentativa: true,
+  tentativasEsgotadas: false,
+};
+/** O processo caiu em todas as tentativas e o broker entregou de novo. */
+const ESGOTADA: ContextoDeEntrega = {
+  tentativa: 3,
+  ultimaTentativa: true,
+  tentativasEsgotadas: true,
+};
 const LIMITE = 10 * 1024 * 1024;
 
-function montar() {
+function montar(prazoTotalMs = 60_000) {
   const portas = {
     armazenamento: new ArmazenamentoEmMemoria(),
     extrator: new ExtratorFalso(3),
@@ -39,7 +53,7 @@ function montar() {
     relogio: relogioFixo(),
     logger: new LoggerEspiao(),
   };
-  const caso = new ProcessarVideoUseCase(portas, { tamanhoMaximoBytes: LIMITE });
+  const caso = new ProcessarVideoUseCase(portas, { tamanhoMaximoBytes: LIMITE, prazoTotalMs });
   return { caso, ...portas };
 }
 
@@ -56,11 +70,10 @@ describe('ProcessarVideoUseCase', () => {
         limiteBytes: LIMITE,
       },
     ]);
-    expect(compactador.chamadas).toEqual([
-      { pasta: '/tmp/area-1/frames', destino: '/tmp/area-1/frames.zip' },
-    ]);
+    expect(compactador.chamadas.map((c) => c.pasta)).toEqual(['/tmp/area-1/frames']);
+    // O zip vai do compactador direto para o armazenamento, sem arquivo no meio.
     expect(armazenamento.objetos.get(chaveDoZip(VIDEO_ID))).toEqual({
-      origem: '/tmp/area-1/frames.zip',
+      conteudo: 'zip-de:/tmp/area-1/frames',
       totalFrames: 3,
     });
     expect(publicador.tipos()).toEqual([TIPOS.PROCESSAMENTO_INICIADO, TIPOS.PROCESSADO]);
@@ -79,7 +92,7 @@ describe('ProcessarVideoUseCase', () => {
     const a = montar();
     const b = montar();
     await a.caso.execute(videoEnviado(), PRIMEIRA);
-    await b.caso.execute(videoEnviado(), { tentativa: 1, ultimaTentativa: false });
+    await b.caso.execute(videoEnviado(), { ...PRIMEIRA, tentativa: 1 });
 
     const ids = (m: ReturnType<typeof montar>) => m.publicador.publicadas.map((p) => p.mensagem.id);
     expect(ids(a)).toEqual(ids(b));
@@ -165,6 +178,86 @@ describe('ProcessarVideoUseCase', () => {
     expect(areaTemporaria.criadas).toBe(0);
     expect(armazenamento.baixados).toEqual([]);
     expect(publicador.publicadas).toEqual([]);
+  });
+
+  it('prazo total esgotado: interrompe a etapa em curso e lança PrazoEsgotadoError', async () => {
+    const { caso, extrator, publicador, areaTemporaria } = montar(20);
+    extrator.resultado = 'esperar o sinal'; // um ffmpeg (ou download) que não termina
+
+    await expect(caso.execute(videoEnviado(), PRIMEIRA)).rejects.toBeInstanceOf(PrazoEsgotadoError);
+    expect(publicador.tipos()).toEqual([TIPOS.PROCESSAMENTO_INICIADO]); // vai para retentativa
+    expect(areaTemporaria.removidas).toBe(1);
+  });
+
+  it('prazo esgotado na última tentativa: avisa a falha em vez de lançar', async () => {
+    const { caso, extrator, publicador } = montar(20);
+    extrator.resultado = 'esperar o sinal';
+
+    await caso.execute(videoEnviado(), ULTIMA);
+    expect(publicador.tipos().at(-1)).toBe(TIPOS.FALHOU);
+  });
+
+  it('no fim, o sinal é disparado para liberar o que ficou aberto (zip não lido)', async () => {
+    const { caso, compactador } = montar();
+    await caso.execute(videoEnviado(), PRIMEIRA);
+    expect(compactador.chamadas[0]!.sinal?.aborted).toBe(true);
+  });
+
+  it('última tentativa com o zip já enviado: publica processado, não falha', async () => {
+    const { caso, publicador, logger } = montar();
+    // O zip sobe, mas a primeira publicação de `processado` falha (broker instável).
+    const original = publicador.publicar.bind(publicador);
+    let falhou = false;
+    publicador.publicar = async (rk, m) => {
+      if (rk === TIPOS.PROCESSADO && !falhou) {
+        falhou = true;
+        throw new Error('broker instável');
+      }
+      return original(rk, m);
+    };
+
+    await caso.execute(videoEnviado(), ULTIMA);
+
+    expect(publicador.tipos()).toEqual([TIPOS.PROCESSAMENTO_INICIADO, TIPOS.PROCESSADO]);
+    expect(logger.eventos('error')).toEqual(['processamento_esgotado']);
+  });
+
+  it('última tentativa sem conseguir consultar o S3: publica a falha e registra o motivo', async () => {
+    const { caso, armazenamento, publicador, logger } = montar();
+    // S3 fora do ar: a consulta inicial falha (erro de infraestrutura) e a do desfecho também.
+    armazenamento.falharAoConsultar = new Error('S3 fora do ar');
+
+    await expect(caso.execute(videoEnviado(), ULTIMA)).resolves.toBeUndefined();
+
+    expect(publicador.tipos()).toEqual([TIPOS.FALHOU]);
+    expect(logger.eventos('warn')).toContain('zip_nao_conferido');
+  });
+
+  describe('tentativas esgotadas por queda do processo', () => {
+    it('não processa de novo e avisa a falha', async () => {
+      const { caso, armazenamento, extrator, areaTemporaria, publicador, logger } = montar();
+
+      await caso.execute(videoEnviado(), ESGOTADA);
+
+      expect(extrator.chamadas).toBe(0);
+      expect(armazenamento.baixados).toEqual([]);
+      expect(areaTemporaria.criadas).toBe(0);
+      expect(publicador.tipos()).toEqual([TIPOS.FALHOU]);
+      const falhou = videoFalhouSchema.parse(publicador.publicadas[0]!.mensagem);
+      expect(falhou.dados.motivo).toBe(MOTIVO_ERRO_INTERNO);
+      expect(logger.eventos('error')).toEqual(['tentativas_esgotadas_por_queda']);
+    });
+
+    it('se o zip chegou ao S3 antes da queda, avisa que está pronto', async () => {
+      const { caso, armazenamento, extrator, publicador } = montar();
+      armazenamento.objetos.set(chaveDoZip(VIDEO_ID), { totalFrames: 9 });
+
+      await caso.execute(videoEnviado(), ESGOTADA);
+
+      expect(extrator.chamadas).toBe(0);
+      expect(publicador.tipos()).toEqual([TIPOS.PROCESSADO]);
+      expect(publicador.publicadas[0]!.mensagem).toMatchObject({ dados: { totalFrames: 9 } });
+    });
   });
 
   it('falha ao apagar a pasta temporária só gera aviso', async () => {

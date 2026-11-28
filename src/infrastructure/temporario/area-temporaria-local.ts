@@ -10,7 +10,10 @@ export class AreaTemporariaLocal implements AreaTemporaria {
   constructor(private readonly raiz: string) {}
 
   async criar(): Promise<AreaDeTrabalho> {
-    const pasta = await mkdtemp(path.join(this.raiz, 'fiapx-'));
+    // Caminho absoluto: com uma raiz relativa (PASTA_TEMPORARIA=./tmp), o `mkdtemp`
+    // devolve um caminho relativo, o `resolve` abaixo devolve um absoluto, e a
+    // comparação dos dois recusaria todo nome, falhando todo vídeo.
+    const pasta = path.resolve(await mkdtemp(path.join(this.raiz, 'fiapx-')));
     return {
       caminho: (nome) => {
         // Os nomes vêm do próprio worker, mas a área nunca entrega caminho fora da pasta.

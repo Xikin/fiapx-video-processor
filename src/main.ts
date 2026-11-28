@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { carregarEnv } from './config/env';
+import { FOLGA_ATE_O_CONSUMER_TIMEOUT_SEGUNDOS, carregarEnv } from './config/env';
 import { montarContainer } from './container';
 import { criarLogger } from './infrastructure/observabilidade/logger';
 import { criarServidorDeSaude } from './presentation/saude';
@@ -8,8 +8,22 @@ async function iniciar() {
   const env = carregarEnv();
   const logger = criarLogger(env.LOG_LEVEL);
   const { rabbit } = montarContainer(env, logger);
+  // Opcional só para a transição (a API precisa passar a publicar com `userId`):
+  // em produção, avisa que qualquer um com acesso ao broker pode pedir processamento.
+  if (env.NODE_ENV === 'production' && env.MENSAGERIA_REMETENTE_API === undefined)
+    logger.warn(
+      { evento: 'remetente_nao_conferido' },
+      'MENSAGERIA_REMETENTE_API não definido: o worker aceita video.enviado de qualquer remetente',
+    );
 
-  const saude = criarServidorDeSaude({ pronto: () => rabbit.conectado });
+  // Um tratamento além do prazo total (mais uma folga para publicar o resultado)
+  // escapou do cancelamento: a sonda de vida falha e o Kubernetes reinicia o pod.
+  const limiteDeTratamentoMs =
+    (env.PROCESSAMENTO_PRAZO_TOTAL_SEGUNDOS + FOLGA_ATE_O_CONSUMER_TIMEOUT_SEGUNDOS) * 1000;
+  const saude = criarServidorDeSaude({
+    pronto: () => rabbit.conectado,
+    vivo: () => rabbit.tratamentoMaisAntigoMs() <= limiteDeTratamentoMs,
+  });
   saude.listen(env.PORTA_SAUDE);
   await once(saude, 'listening');
 
@@ -47,6 +61,25 @@ async function iniciar() {
   };
   process.on('SIGTERM', () => void encerrar('SIGTERM'));
   process.on('SIGINT', () => void encerrar('SIGINT'));
+
+  // Erro que escapou de todo tratamento: registra no mesmo formato JSON dos outros
+  // logs (o New Relic indexa por `evento`) antes de sair, em vez de um stack solto
+  // no stderr. Sair é o certo: o estado do processo é desconhecido, e o que estava
+  // sem ack volta para a fila e outro pod processa.
+  const falhaFatal = (origem: string) => (erro: unknown) => {
+    logger.error(
+      {
+        evento: 'falha_fatal',
+        origem,
+        erro: erro instanceof Error ? erro.message : String(erro),
+        stack: erro instanceof Error ? erro.stack : undefined,
+      },
+      'erro não tratado; encerrando o processo',
+    );
+    process.exit(1);
+  };
+  process.on('uncaughtException', falhaFatal('uncaughtException'));
+  process.on('unhandledRejection', falhaFatal('unhandledRejection'));
 }
 
 iniciar().catch((erro) => {

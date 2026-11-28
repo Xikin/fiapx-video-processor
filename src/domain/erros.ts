@@ -12,3 +12,16 @@ export class VideoInvalidoError extends Error {
     this.name = 'VideoInvalidoError';
   }
 }
+
+/**
+ * O processamento inteiro passou do prazo (`PROCESSAMENTO_PRAZO_TOTAL_SEGUNDOS`).
+ * É erro de infraestrutura, não do vídeo: o tempo do ffmpeg já tem limite
+ * próprio, mais curto, então o que estoura este prazo é download ou envio
+ * parado. Vale tentar de novo.
+ */
+export class PrazoEsgotadoError extends Error {
+  constructor(prazoMs: number) {
+    super(`processamento passou do prazo total de ${prazoMs} ms`);
+    this.name = 'PrazoEsgotadoError';
+  }
+}

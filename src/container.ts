@@ -30,12 +30,15 @@ export function montarContainer(env: Env, logger: Logger) {
         regiao: env.AWS_REGION,
         endpoint: env.S3_ENDPOINT,
         forcePathStyle: env.S3_FORCE_PATH_STYLE,
+        contaDona: env.S3_CONTA_DONA,
       }),
       extrator: new FfmpegExtrator({
         binario: env.FFMPEG_PATH,
         fps: env.FRAMES_POR_SEGUNDO,
         maximoDeFrames: env.FRAMES_MAXIMO,
         tempoLimiteMs: env.PROCESSAMENTO_TEMPO_LIMITE_SEGUNDOS * 1000,
+        maximoDePixels: env.VIDEO_PIXELS_MAXIMO,
+        threads: env.FFMPEG_THREADS,
       }),
       compactador: new ZipCompactador(),
       areaTemporaria: new AreaTemporariaLocal(env.PASTA_TEMPORARIA),
@@ -43,13 +46,18 @@ export function montarContainer(env: Env, logger: Logger) {
       relogio: relogioDoSistema,
       logger,
     },
-    { tamanhoMaximoBytes: env.VIDEO_TAMANHO_MAXIMO_MB * 1024 * 1024 },
+    {
+      tamanhoMaximoBytes: env.VIDEO_TAMANHO_MAXIMO_MB * 1024 * 1024,
+      prazoTotalMs: env.PROCESSAMENTO_PRAZO_TOTAL_SEGUNDOS * 1000,
+    },
   );
 
   rabbit.registrar({
     fila: FILA_VIDEOS,
     bindings: [TIPOS.ENVIADO],
     prefetch: env.WORKER_CONCORRENCIA,
+    // Só a API pode pedir processamento de vídeo (ver `Consumidor.remetente`).
+    remetente: env.MENSAGERIA_REMETENTE_API,
     tratar: (mensagem, contexto) => processarVideo.execute(mensagem, contexto),
   });
 

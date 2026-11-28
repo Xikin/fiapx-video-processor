@@ -4,6 +4,7 @@ import type {
   AreaDeTrabalho,
   AreaTemporaria,
   Compactador,
+  ConteudoEmFluxo,
   ExtratorDeFrames,
 } from '../../src/domain/portas/processamento';
 import type { PublicadorDeMensagens } from '../../src/domain/portas/publicador';
@@ -37,38 +38,57 @@ export class PublicadorEmMemoria implements PublicadorDeMensagens {
 }
 
 export class ArmazenamentoEmMemoria implements Armazenamento {
-  readonly objetos = new Map<string, { origem?: string; totalFrames?: number }>();
+  readonly objetos = new Map<string, { conteudo?: string; totalFrames?: number }>();
   readonly baixados: { chave: string; destino: string; limiteBytes: number }[] = [];
   falharAoBaixar: Error | null = null;
   falharAoEnviar: Error | null = null;
+  falharAoConsultar: Error | null = null;
 
   async baixar(chave: string, destino: string, limiteBytes: number) {
     if (this.falharAoBaixar) throw this.falharAoBaixar;
     this.baixados.push({ chave, destino, limiteBytes });
   }
-  async enviarZip(chave: string, origem: string, totalFrames: number) {
+  /** Lê o zip inteiro, como o S3 faria, e guarda o conteúdo como texto. */
+  async enviarZip(chave: string, conteudo: ConteudoEmFluxo, totalFrames: number) {
     if (this.falharAoEnviar) throw this.falharAoEnviar;
-    this.objetos.set(chave, { origem, totalFrames });
+    const partes: Uint8Array[] = [];
+    for await (const parte of conteudo) partes.push(parte);
+    this.objetos.set(chave, { conteudo: Buffer.concat(partes).toString(), totalFrames });
   }
   async totalDeFramesDoZip(chave: string) {
+    if (this.falharAoConsultar) throw this.falharAoConsultar;
     return this.objetos.get(chave)?.totalFrames ?? null;
   }
 }
 
+/**
+ * Resultado da extração. `'esperar o sinal'` imita um ffmpeg lento: só termina
+ * quando o sinal é disparado, rejeitando com o motivo, como o adaptador real.
+ */
+type ResultadoDaExtracao = number | Error | 'esperar o sinal';
+
 export class ExtratorFalso implements ExtratorDeFrames {
   chamadas = 0;
-  constructor(public resultado: number | Error = 3) {}
-  async extrair() {
+  constructor(public resultado: ResultadoDaExtracao = 3) {}
+  async extrair(_video: string, _pasta: string, sinal?: AbortSignal) {
     this.chamadas++;
+    if (this.resultado === 'esperar o sinal')
+      return new Promise<number>((_resolve, reject) =>
+        sinal?.addEventListener('abort', () => reject(sinal.reason), { once: true }),
+      );
     if (this.resultado instanceof Error) throw this.resultado;
     return this.resultado;
   }
 }
 
 export class CompactadorFalso implements Compactador {
-  readonly chamadas: { pasta: string; destino: string }[] = [];
-  async compactar(pasta: string, destino: string) {
-    this.chamadas.push({ pasta, destino });
+  readonly chamadas: { pasta: string; sinal?: AbortSignal }[] = [];
+  /** Zip falso: um texto que identifica a pasta compactada. */
+  async compactar(pasta: string, sinal?: AbortSignal): Promise<ConteudoEmFluxo> {
+    this.chamadas.push({ pasta, sinal });
+    return (async function* () {
+      yield Buffer.from(`zip-de:${pasta}`);
+    })();
   }
 }
 
