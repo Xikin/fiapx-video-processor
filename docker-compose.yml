@@ -1,0 +1,53 @@
+name: fiapx-worker
+
+# Ambiente só do worker: RabbitMQ, S3 (LocalStack) e o worker. Para o sistema inteiro
+# (API + worker), use o docker-compose.yml da fiapx-video-api, que inclui este serviço.
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: fiapx
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-fiapx_local}
+    ports: ['127.0.0.1:5672:5672', '127.0.0.1:15672:15672']
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'check_port_connectivity']
+      interval: 10s
+      retries: 12
+
+  localstack:
+    image: localstack/localstack:4.0
+    environment:
+      SERVICES: s3
+    ports: ['127.0.0.1:4566:4566']
+    volumes: ['./infra/localstack/init-s3.sh:/etc/localstack/init/ready.d/init-s3.sh:ro']
+    healthcheck:
+      test: ['CMD-SHELL', 'awslocal s3api head-bucket --bucket fiapx-videos']
+      interval: 5s
+      retries: 20
+
+  video-processor:
+    build: .
+    read_only: true
+    tmpfs: ['/tmp:size=2g']
+    # Mesmo endurecimento esperado no Kubernetes (securityContext): sem capabilities
+    # do Linux e sem ganhar privilégio via setuid. O worker não precisa de nenhum.
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      localstack: { condition: service_healthy }
+    environment:
+      RABBITMQ_URL: amqp://fiapx:${RABBITMQ_PASSWORD:-fiapx_local}@rabbitmq:5672
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      S3_BUCKET: fiapx-videos
+      S3_ENDPOINT: http://localstack:4566
+      S3_FORCE_PATH_STYLE: 'true'
+      # Local usa amqp:// e http:// (LocalStack); em produção o worker exige TLS.
+      PERMITIR_CONEXAO_SEM_TLS: 'true'
+      # A imagem roda com NODE_ENV=production, que exige amqps:// e https://.
+      # Aqui o RabbitMQ e o LocalStack são locais e sem TLS: liberação só deste ambiente.
+      PERMITIR_CONEXAO_SEM_TLS: 'true'
+    ports: ['127.0.0.1:3001:3001']
