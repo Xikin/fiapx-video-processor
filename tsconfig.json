@@ -15,5 +15,5 @@
     "sourceMap": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["src/**/*", "tests/**/*", "scripts/**/*", "vitest.config.ts"]
+  "include": ["src/**/*", "tests/**/*", "scripts/**/*", "vitest.config.mts"]
 }
