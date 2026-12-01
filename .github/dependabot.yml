@@ -14,10 +14,40 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     groups:
-      minor-e-patch:
+      # Um PR por semana com as atualizações menores, separando produção e desenvolvimento.
+      producao:
+        dependency-type: production
         update-types: ['minor', 'patch']
+      desenvolvimento:
+        dependency-type: development
+        update-types: ['minor', 'patch']
+    # Versões maiores de ferramentas de desenvolvimento quebram testes e lint e
+    # não mudam o que roda em produção: atualizamos quando for planejado.
+    # Correções de segurança continuam chegando mesmo assim.
+    ignore:
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'eslint'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@eslint/*'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'vitest'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@vitest/*'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'testcontainers'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@testcontainers/*'
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    # A imagem acompanha a versão do Node usada no CI (22, LTS); trocar de versão
+    # maior é uma atualização planejada, junto com o CI e o @types/node.
+    ignore:
+      - dependency-name: 'node'
+        update-types: ['version-update:semver-major']
